@@ -284,7 +284,50 @@
                     </div>
                 </div>
 
+                <!-- Leave — Employee Detail Table (selected month) -->
+                <div class="section-card mt-6">
+                    <div class="flex items-center justify-between mb-4">
+                        <div>
+                            <h3 class="text-sm font-semibold" style="color:#1B738C;">Employees on Leave — Selected Range</h3>
+                            <p class="text-[10px] mt-0.5" style="color:#1B738C;">Approved leaves overlapping the selected From/To dates</p>
+                        </div>
+                        <i class="fas fa-table-list text-sm" style="color:#1B738C;"></i>
+                    </div>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-xs">
+                            <thead>
+                                <tr class="border-b" style="border-color:#BDE4EE;">
+                                    <th class="text-left py-2 px-2 font-semibold" style="color:#1B738C;">Employee Name</th>
+                                    <th class="text-left py-2 px-2 font-semibold" style="color:#1B738C;">Department</th>
+                                    <th class="text-left py-2 px-2 font-semibold" style="color:#1B738C;">Designation</th>
+                                    <th class="text-left py-2 px-2 font-semibold" style="color:#1B738C;">Email</th>
+                                    <th class="text-left py-2 px-2 font-semibold" style="color:#1B738C;">Phone</th>
+                                    <th class="text-center py-2 px-2 font-semibold" style="color:#1B738C;">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody id="leaveEmployeeTableBody">
+                                <tr><td colspan="6" class="text-center py-4"><span class="skeleton-box inline-block w-full h-6"></span></td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
             </main>
+        </div>
+    </div>
+
+    <!-- Leave Detail View Modal -->
+    <div id="leaveDetailModal" class="fixed inset-0 z-50 hidden items-center justify-center" style="background-color: rgba(27,115,140,0.35);">
+        <div class="bg-white rounded-xl shadow-xl w-full max-w-md mx-4" style="border: 1px solid #3098b5;">
+            <div class="flex items-center justify-between px-5 py-3 border-b" style="border-color:#BDE4EE;">
+                <h3 class="text-sm font-semibold" style="color:#1B738C;">Leave Details</h3>
+                <button onclick="closeLeaveDetailModal()" class="text-sm" style="color:#1B738C;">
+                    <i class="fas fa-xmark"></i>
+                </button>
+            </div>
+            <div class="px-5 py-4 space-y-2 text-xs" id="leaveDetailModalBody" style="color:#1B738C;">
+                <!-- populated dynamically -->
+            </div>
         </div>
     </div>
 
@@ -411,10 +454,83 @@
             renderExpense(data.expense);
             renderPayroll(data.payroll);
 
+            loadLeaveEmployeeTable(from, to);
+
         } catch (err) {
             console.error('Executive report load failed:', err);
             showToast('Failed to load executive report.', 'error');
         }
+    }
+
+    // ── Leave — Employee Detail Table ───────────────────────────
+    let leaveEmployeeRows = [];
+
+    async function loadLeaveEmployeeTable(from, to) {
+        const tbody = document.getElementById('leaveEmployeeTableBody');
+        tbody.innerHTML = `<tr><td colspan="6" class="text-center py-4"><span class="skeleton-box inline-block w-full h-6"></span></td></tr>`;
+
+        try {
+            const res = await fetch(`${API_BASE_EXEC}/leave/employees?from=${from}&to=${to}`);
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            leaveEmployeeRows = await res.json();
+            renderLeaveEmployeeTable(leaveEmployeeRows);
+        } catch (err) {
+            console.error('Leave employee table load failed:', err);
+            tbody.innerHTML = `<tr><td colspan="6" class="text-center py-4 text-xs" style="color:#1B738C;">Failed to load leave records.</td></tr>`;
+        }
+    }
+
+    function renderLeaveEmployeeTable(rows) {
+        const tbody = document.getElementById('leaveEmployeeTableBody');
+        if (!rows || rows.length === 0) {
+            tbody.innerHTML = `<tr><td colspan="6" class="text-center py-4 text-xs" style="color:#1B738C;">No employees on leave in this range.</td></tr>`;
+            return;
+        }
+        tbody.innerHTML = rows.map((r, i) => `
+            <tr class="data-row border-b" style="border-color:#f0f5f6;">
+                <td class="py-2 px-2 font-medium">${escapeHtml(r.empName)}</td>
+                <td class="py-2 px-2">${escapeHtml(r.department)}</td>
+                <td class="py-2 px-2">${escapeHtml(r.designation) || '--'}</td>
+                <td class="py-2 px-2">${escapeHtml(r.email) || '--'}</td>
+                <td class="py-2 px-2">${escapeHtml(r.phone) || '--'}</td>
+                <td class="py-2 px-2 text-center">
+                    <button onclick="openLeaveDetailModal(${i})" class="btn-outline text-[10px] px-2 py-1">
+                        <i class="fas fa-eye mr-1"></i>View
+                    </button>
+                </td>
+            </tr>
+        `).join('');
+    }
+
+    function openLeaveDetailModal(index) {
+        const r = leaveEmployeeRows[index];
+        if (!r) return;
+
+        const statusColor = r.status === 'approved' ? '#2A9D8F' : (r.status === 'rejected' ? '#E76F51' : '#F2C14E');
+
+        document.getElementById('leaveDetailModalBody').innerHTML = `
+            <div class="flex justify-between"><span class="font-medium">Employee</span><span>${escapeHtml(r.empName)} (${escapeHtml(r.empId)})</span></div>
+            <div class="flex justify-between"><span class="font-medium">Department</span><span>${escapeHtml(r.department)}</span></div>
+            <div class="flex justify-between"><span class="font-medium">Designation</span><span>${escapeHtml(r.designation) || '--'}</span></div>
+            <div class="flex justify-between"><span class="font-medium">Email</span><span>${escapeHtml(r.email) || '--'}</span></div>
+            <div class="flex justify-between"><span class="font-medium">Phone</span><span>${escapeHtml(r.phone) || '--'}</span></div>
+            <div class="flex justify-between"><span class="font-medium">Leave Type</span><span>${escapeHtml(r.leaveType)}</span></div>
+            <div class="flex justify-between"><span class="font-medium">Duration</span><span>${escapeHtml(r.fromDate)} → ${escapeHtml(r.toDate)} (${r.numberOfDays} days)</span></div>
+            <div class="flex justify-between"><span class="font-medium">Status</span><span style="color:${statusColor}; font-weight:600; text-transform:capitalize;">${escapeHtml(r.status)}</span></div>
+            <div class="pt-1"><span class="font-medium block mb-1">Reason</span><span>${escapeHtml(r.reason) || '--'}</span></div>
+            ${r.description ? `<div class="pt-1"><span class="font-medium block mb-1">Description</span><span>${escapeHtml(r.description)}</span></div>` : ''}
+            ${r.remarks ? `<div class="pt-1"><span class="font-medium block mb-1">Remarks</span><span>${escapeHtml(r.remarks)}</span></div>` : ''}
+        `;
+
+        const modal = document.getElementById('leaveDetailModal');
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+    }
+
+    function closeLeaveDetailModal() {
+        const modal = document.getElementById('leaveDetailModal');
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
     }
 
     // ── Headcount ────────────────────────────────────────────────

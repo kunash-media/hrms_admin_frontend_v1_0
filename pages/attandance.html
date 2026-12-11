@@ -10,32 +10,33 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
+
     <!-- Leaflet.js + OpenStreetMap — free, no API key required -->
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
     <style>
-   
-    #header-container {
-      position: fixed;
-      top: 0;
-      left: 256px;
-      right: 0;
-      height: 56px;
-      background: #ffffff;
-      border-bottom: 1px solid #3098b5;
-      z-index: 40;
-    }
-    @keyframes shimmer {
-      0%   { background-position: -400px 0; }
-      100% { background-position:  400px 0; }
-    }
-    .skeleton-box {
-      background: linear-gradient(90deg, #c5d9e0 25%, #d8e8ed 50%, #c5d9e0 75%);
-      background-size: 800px 100%;
-      animation: shimmer 1.4s ease-in-out infinite;
-      border-radius: 4px;
-    }
+        #header-container {
+        position: fixed;
+        top: 0;
+        left: 256px;
+        right: 0;
+        height: 56px;
+        background: #ffffff;
+        border-bottom: 1px solid #3098b5;
+        z-index: 40;
+        }
+        @keyframes shimmer {
+        0%   { background-position: -400px 0; }
+        100% { background-position:  400px 0; }
+        }
+        .skeleton-box {
+        background: linear-gradient(90deg, #c5d9e0 25%, #d8e8ed 50%, #c5d9e0 75%);
+        background-size: 800px 100%;
+        animation: shimmer 1.4s ease-in-out infinite;
+        border-radius: 4px;
+        }
   </style>
 
     <style>
@@ -514,6 +515,15 @@
                                 </select>
                             </div>
 
+                             <!-- Export Month -->
+                            <div class="flex flex-col gap-1">
+                                <label class="text-xs font-semibold text-[var(--color-primary)]">Export Month</label>
+                                <input 
+                                    type="month" 
+                                    id="exportMonthPicker" 
+                                    class="px-4 py-2 border border-[var(--color-border)] rounded-lg focus:outline-none focus:border-[var(--color-secondary)] focus:ring-1 focus:ring-[var(--color-secondary)]/20 text-sm bg-white w-full min-w-[138px]">
+                            </div>
+
                             <!-- Action Buttons -->
                             <div class="flex items-end gap-3 pt-5">   <!-- Reduced pt-5 -->
                                 <button 
@@ -968,6 +978,9 @@
         SUMMARY_DAILY:    '/api/attendance/summary/daily',        // ?date=YYYY-MM-DD
         SUMMARY_MONTHLY:  '/api/attendance/summary/monthly',      // ?year=YYYY&month=MM
         SUMMARY_DEPT:     '/api/attendance/summary/department',   // ?date=YYYY-MM-DD
+        LEAVE_APPROVED_RANGE: (from, to) => `/api/leave/requests/approved-range?from=${from}&to=${to}`,
+        LEAVE_TYPES: '/api/leave/types',
+
     };
 
     // Location polling interval — NEW
@@ -1061,6 +1074,20 @@
     function formatHours(h) {
         if (h === null || h === undefined) return '—';
         return `${parseFloat(h).toFixed(1)} hrs`;
+    }
+
+      /** Short form for the export sheet: "9h" / "8.5h" */
+    function formatHoursShort(h) {
+        if (h === null || h === undefined) return '-';
+        const num = parseFloat(h);
+        if (isNaN(num)) return '-';
+        return Number.isInteger(num) ? `${num}h` : `${num.toFixed(1)}h`;
+    }
+
+    /** Current month as "YYYY-MM" for the export month picker default */
+    function currentMonthValue() {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
     }
 
     /** Badge HTML from status string */
@@ -1741,39 +1768,335 @@
     /* =======================================================================
        EXPORT — exports ALL filtered records (ignores pagination)
        ======================================================================= */
-    function exportDailyAttendance() {
-        const records = state.filteredRecords;
-        if (records.length === 0) {
-            showToast('No records to export', 'warning');
+        /* =======================================================================
+       EXPORT — month-wise styled Excel export (matches HR attendance sheet
+       format). Driven by #exportMonthPicker, defaults to current month.
+       ======================================================================= */
+
+    /** Abbreviate a leave type name into a sheet label — "Casual Leave" -> "CL",
+     *  "Sick Leave" -> "SL". Falls back to initials so a future leave type
+     *  (e.g. "Maternity Leave" -> "ML") still renders sensibly without a
+     *  code change. Absence with NO matching approved leave record = LOP. */
+    function abbreviateLeaveType(name) {
+        if (!name) return 'LOP';
+        const n = name.toLowerCase();
+        if (n.includes('casual')) return 'CL';
+        if (n.includes('sick'))   return 'SL';
+        return name.trim().split(/\s+/).map(w => w[0]).join('').toUpperCase();
+    }
+
+       /** Fetch all APPROVED leave requests overlapping [from, to] in one call. */
+    async function fetchApprovedLeavesInRange(from, to) {
+        try {
+            const data = await apiFetch(API.LEAVE_APPROVED_RANGE(from, to));
+            return data || [];
+        } catch (err) {
+            console.warn('[Leave Range]', err.message);
+            return [];
+        }
+    }
+
+    /** Fetch active leave types, for the legend table (name + abbreviation). */
+    async function fetchLeaveTypes() {
+        try {
+            const data = await apiFetch(API.LEAVE_TYPES);
+            return (data || []).filter(t => t.isActive !== false);
+        } catch (err) {
+            console.warn('[Leave Types]', err.message);
+            return [];
+        }
+    }
+
+    /** Build a lookup: "employeeId|YYYY-MM-DD" -> leave abbreviation,
+     *  by expanding each approved request across its date span. */
+    function buildLeaveLookup(leaveRequests) {
+        const map = {};
+        leaveRequests.forEach(req => {
+            const from = req.fromDate;
+            const to   = req.toDate || req.fromDate;
+            if (!req.empId || !from) return;
+            let cursor = new Date(from + 'T00:00:00');
+            const end  = new Date(to   + 'T00:00:00');
+            while (cursor <= end) {
+                const dateStr = cursor.toISOString().split('T')[0];
+                map[`${req.empId}|${dateStr}`] = abbreviateLeaveType(req.leaveType);
+                cursor.setDate(cursor.getDate() + 1);
+            }
+        });
+        return map;
+    }
+
+    /** Build the display text + tally category for one day's cell.
+     *  category is one of 'CL' | 'SL' | 'NOT_APPROVED' | 'WFH' | 'HD' | null
+     *  (null = not counted in the monthly leave summary table). */
+    function buildDayCellInfo(rec, employeeId, dateStr, leaveLookup) {
+        if (!rec) return { text: '-', category: null };
+        const status = (rec.status || '').toLowerCase().replace(' ', '_');
+
+        if (status === 'wfh') return { text: 'WFH', category: 'WFH' };
+
+        if (status === 'absent' || status === 'leave') {
+            const label = leaveLookup[`${employeeId}|${dateStr}`];
+            if (label === 'CL') return { text: 'CL', category: 'CL' };
+            if (label === 'SL') return { text: 'SL', category: 'SL' };
+            if (label) return { text: label, category: null }; // some other approved leave type
+            return { text: 'Not Approved', category: 'NOT_APPROVED' };
+        }
+
+        if (status === 'half_day') {
+            const checkIn  = formatTime(rec.checkInTime);
+            const checkOut = rec.checkOutTime ? formatTime(rec.checkOutTime) : '-';
+            const hrs      = rec.checkOutTime ? formatHoursShort(rec.totalHours) : '-';
+            return { text: `HD\n${checkIn}\n${checkOut}\n${hrs}`, category: 'HD' };
+        }
+
+        if (status === 'present' || status === 'late') {
+            const checkIn  = formatTime(rec.checkInTime);
+            const checkOut = rec.checkOutTime ? formatTime(rec.checkOutTime) : '-';
+            const hrs      = rec.checkOutTime ? formatHoursShort(rec.totalHours) : '-';
+            return { text: `${checkIn}\n${checkOut}\n${hrs}`, category: null };
+        }
+
+        return { text: '-', category: null }; // not_marked / unrecognized
+    }
+
+    async function exportDailyAttendance() {
+        if (typeof ExcelJS === 'undefined') {
+            showToast('Export library failed to load. Check network settings.', 'error');
             return;
         }
 
-        const headers = ['Employee Name', 'Employee ID', 'Department', 'Date', 'Check In', 'Check Out', 'Total Hours', 'Status', 'Notes'];
-        const rows = records.map(rec => [
-            `${rec.firstName || ''} ${rec.lastName || ''}`.trim(),
-            rec.employeeId || rec.employeePrimeId || '',
-            rec.department || '',
-            rec.attendanceDate || '',
-            formatTime(rec.checkInTime),
-            formatTime(rec.checkOutTime),
-            rec.totalHours != null ? rec.totalHours : '',
-            rec.status || '',
-            rec.notes || '',
+        const monthVal = document.getElementById('exportMonthPicker').value || currentMonthValue();
+        const [yearStr, monthStr] = monthVal.split('-');
+        const year  = parseInt(yearStr,  10);
+        const month = parseInt(monthStr, 10); // 1-12
+
+        if (state.allEmployees.length === 0) {
+            showToast('No employee data loaded yet', 'warning');
+            return;
+        }
+
+        showToast('Preparing export…', 'info');
+
+        const lastDayNum = new Date(year, month, 0).getDate();
+        const firstDay   = `${year}-${String(month).padStart(2,'0')}-01`;
+        const lastDay    = `${year}-${String(month).padStart(2,'0')}-${String(lastDayNum).padStart(2,'0')}`;
+
+        const [leaveRequests, leaveTypes] = await Promise.all([
+            fetchApprovedLeavesInRange(firstDay, lastDay),
+            fetchLeaveTypes(),
         ]);
+        const leaveLookup = buildLeaveLookup(leaveRequests);
 
-        const csv = [headers, ...rows]
-            .map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(','))
-            .join('\n');
+        const monthRecords = state.allRecords.filter(r =>
+            r.attendanceDate >= firstDay && r.attendanceDate <= lastDay
+        );
+        const recByEmpDate = {};
+        monthRecords.forEach(r => { recByEmpDate[`${r.employeePrimeId}|${r.attendanceDate}`] = r; });
 
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const employees = [...state.allEmployees].sort((a, b) =>
+            (a.firstName || '').localeCompare(b.firstName || '')
+        );
+
+        const monthName = new Date(year, month - 1, 1).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+
+        const workbook = new ExcelJS.Workbook();
+        const sheet    = workbook.addWorksheet(monthName);
+        const totalCols = 4 + lastDayNum; // Sr No, Employee ID, Name, Department + day columns
+
+        const WEEKEND_HEADER_FILL = 'FFF59E0B'; // amber — matches WFH accent
+        const WEEKEND_DATA_FILL   = 'FFFDECC8'; // light amber tint
+
+        const isWeekend = d => {
+            const dow = new Date(year, month - 1, d).getDay();
+            return dow === 0 || dow === 6;
+        };
+
+        // ===== TITLE ROW =====
+        sheet.mergeCells(1, 1, 1, totalCols);
+        const titleCell = sheet.getCell(1, 1);
+        titleCell.value = `Attendance - ${monthName}`;
+        titleCell.font  = { bold: true, size: 14, color: { argb: 'FFFFFFFF' } };
+        titleCell.alignment = { horizontal: 'center', vertical: 'middle' };
+        titleCell.fill  = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1B738C' } };
+        sheet.getRow(1).height = 26;
+
+        // ===== DAY-NAME ROW =====
+        const dayNameRow = sheet.getRow(2);
+        for (let d = 1; d <= lastDayNum; d++) {
+            const dateObj = new Date(year, month - 1, d);
+            const cell = dayNameRow.getCell(4 + d);
+            cell.value = dateObj.toLocaleDateString('en-IN', { weekday: 'long' });
+            cell.alignment = { horizontal: 'center' };
+            cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: isWeekend(d) ? WEEKEND_HEADER_FILL : 'FF1B738C' } };
+        }
+        dayNameRow.height = 18;
+
+        // ===== HEADER ROW =====
+        const headerRow = sheet.getRow(3);
+        ['Sr No.', 'Employee ID', 'Name', 'Department'].forEach((label, idx) => {
+            const cell = headerRow.getCell(idx + 1);
+            cell.value = label;
+            cell.font  = { bold: true, color: { argb: 'FF1B738C' } };
+            cell.fill  = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFBDE4EE' } };
+            cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        });
+        for (let d = 1; d <= lastDayNum; d++) {
+            const cell = headerRow.getCell(4 + d);
+            cell.value = d;
+            const weekend = isWeekend(d);
+            cell.font  = { bold: true, color: { argb: weekend ? 'FFFFFFFF' : 'FF1B738C' } };
+            cell.fill  = { type: 'pattern', pattern: 'solid', fgColor: { argb: weekend ? WEEKEND_HEADER_FILL : 'FFBDE4EE' } };
+            cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        }
+        headerRow.height = 18;
+
+        // ===== COLUMN WIDTHS =====
+        sheet.getColumn(1).width = 8;
+        sheet.getColumn(2).width = 18;
+        sheet.getColumn(3).width = 22;
+        sheet.getColumn(4).width = 20;
+        for (let d = 1; d <= lastDayNum; d++) {
+            sheet.getColumn(4 + d).width = 12;
+        }
+        sheet.views = [{ state: 'frozen', xSplit: 4, ySplit: 3 }];
+
+        // ===== DATA ROWS =====
+        // leaveTally: employeePrimeId -> { CL, SL, NOT_APPROVED, WFH, HD }
+        const leaveTally = {};
+        employees.forEach(emp => {
+            leaveTally[emp.employeePrimeId] = { CL: 0, SL: 0, NOT_APPROVED: 0, WFH: 0, HD: 0 };
+        });
+
+        employees.forEach((emp, idx) => {
+            const row = sheet.getRow(4 + idx);
+            row.getCell(1).value = idx + 1;
+            row.getCell(2).value = emp.employeeId || '';
+            row.getCell(3).value = `${emp.firstName || ''} ${emp.lastName || ''}`.trim();
+            row.getCell(4).value = emp.department || '';
+            for (let c = 1; c <= 4; c++) {
+                row.getCell(c).alignment = { vertical: 'middle' };
+            }
+
+            for (let d = 1; d <= lastDayNum; d++) {
+                const dateStr = `${year}-${String(month).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+                const rec  = recByEmpDate[`${emp.employeePrimeId}|${dateStr}`];
+                const info = buildDayCellInfo(rec, emp.employeeId, dateStr, leaveLookup);
+                const cell = row.getCell(4 + d);
+                cell.value = info.text;
+                cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+                if (isWeekend(d)) {
+                    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: WEEKEND_DATA_FILL } };
+                }
+                if (info.category) {
+                    leaveTally[emp.employeePrimeId][info.category]++;
+                }
+            }
+            row.height = 42;
+        });
+
+        // ===== BORDERS (grid area only) =====
+        const gridLastRow = 3 + employees.length;
+        for (let r = 1; r <= gridLastRow; r++) {
+            for (let c = 1; c <= totalCols; c++) {
+                sheet.getCell(r, c).border = {
+                    top:    { style: 'thin', color: { argb: 'FF62C9EA' } },
+                    left:   { style: 'thin', color: { argb: 'FF62C9EA' } },
+                    bottom: { style: 'thin', color: { argb: 'FF62C9EA' } },
+                    right:  { style: 'thin', color: { argb: 'FF62C9EA' } },
+                };
+            }
+        }
+
+        // ===== LEGEND TABLE =====
+        let cursorRow = gridLastRow + 3; // spacer of 2 blank rows
+
+        sheet.getCell(cursorRow, 1).value = 'Leave Legend';
+        sheet.getCell(cursorRow, 1).font  = { bold: true, size: 12, color: { argb: 'FF1B738C' } };
+        cursorRow += 1;
+
+        const legendHeaderRow = cursorRow;
+        sheet.getCell(legendHeaderRow, 1).value = 'Leave Type';
+        sheet.getCell(legendHeaderRow, 2).value = 'Code';
+        [1, 2].forEach(c => {
+            const cell = sheet.getCell(legendHeaderRow, c);
+            cell.font = { bold: true, color: { argb: 'FF1B738C' } };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFBDE4EE' } };
+            cell.border = {
+                top: { style: 'thin', color: { argb: 'FF62C9EA' } }, left: { style: 'thin', color: { argb: 'FF62C9EA' } },
+                bottom: { style: 'thin', color: { argb: 'FF62C9EA' } }, right: { style: 'thin', color: { argb: 'FF62C9EA' } },
+            };
+        });
+        cursorRow += 1;
+
+        const legendRows = leaveTypes.map(t => [t.name, abbreviateLeaveType(t.name)]);
+        legendRows.push(['Absent with no approved leave request', 'Not Approved']);
+        legendRows.push(['Work From Home', 'WFH']);
+        legendRows.push(['Half Day', 'HD']);
+
+        legendRows.forEach(([name, code]) => {
+            sheet.getCell(cursorRow, 1).value = name;
+            sheet.getCell(cursorRow, 2).value = code;
+            [1, 2].forEach(c => {
+                sheet.getCell(cursorRow, c).border = {
+                    top: { style: 'thin', color: { argb: 'FF62C9EA' } }, left: { style: 'thin', color: { argb: 'FF62C9EA' } },
+                    bottom: { style: 'thin', color: { argb: 'FF62C9EA' } }, right: { style: 'thin', color: { argb: 'FF62C9EA' } },
+                };
+            });
+            cursorRow += 1;
+        });
+
+        // ===== MONTHLY LEAVE SUMMARY TABLE =====
+        cursorRow += 2; // spacer
+
+        sheet.getCell(cursorRow, 1).value = 'Monthly Leave Summary';
+        sheet.getCell(cursorRow, 1).font  = { bold: true, size: 12, color: { argb: 'FF1B738C' } };
+        cursorRow += 1;
+
+        const summaryHeaderRow = cursorRow;
+        ['Employee Name', 'CL', 'SL', 'Not Approved', 'WFH', 'HD'].forEach((label, idx) => {
+            const cell = sheet.getCell(summaryHeaderRow, idx + 1);
+            cell.value = label;
+            cell.font  = { bold: true, color: { argb: 'FF1B738C' } };
+            cell.fill  = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFBDE4EE' } };
+            cell.alignment = { horizontal: idx === 0 ? 'left' : 'center' };
+            cell.border = {
+                top: { style: 'thin', color: { argb: 'FF62C9EA' } }, left: { style: 'thin', color: { argb: 'FF62C9EA' } },
+                bottom: { style: 'thin', color: { argb: 'FF62C9EA' } }, right: { style: 'thin', color: { argb: 'FF62C9EA' } },
+            };
+        });
+        cursorRow += 1;
+
+        employees.forEach(emp => {
+            const tally = leaveTally[emp.employeePrimeId];
+            const empName = `${emp.firstName || ''} ${emp.lastName || ''}`.trim();
+            const values = [empName, tally.CL, tally.SL, tally.NOT_APPROVED, tally.WFH, tally.HD];
+            values.forEach((val, idx) => {
+                const cell = sheet.getCell(cursorRow, idx + 1);
+                cell.value = val;
+                cell.alignment = { horizontal: idx === 0 ? 'left' : 'center' };
+                cell.border = {
+                    top: { style: 'thin', color: { argb: 'FF62C9EA' } }, left: { style: 'thin', color: { argb: 'FF62C9EA' } },
+                    bottom: { style: 'thin', color: { argb: 'FF62C9EA' } }, right: { style: 'thin', color: { argb: 'FF62C9EA' } },
+                };
+            });
+            cursorRow += 1;
+        });
+
+        sheet.getColumn(5).width = Math.max(sheet.getColumn(5).width || 0, 14); // "Not Approved" header width
+
+        const buffer = await workbook.xlsx.writeBuffer();
+        const blob = new Blob([buffer], { type: 'application/octet-stream' });
         const url  = URL.createObjectURL(blob);
         const a    = document.createElement('a');
         a.href     = url;
-        a.download = `attendance_export_${todayISO()}.csv`;
+        a.download = `Attendance_${monthName.replace(' ', '_')}.xlsx`;
         a.click();
         URL.revokeObjectURL(url);
-        showToast(`Exported ${records.length} records`, 'success');
+        showToast(`Exported attendance for ${monthName}`, 'success');
     }
+
 
     /* =======================================================================
        ATTENDANCE SUMMARY OVERLAY MODAL
@@ -2565,6 +2888,7 @@ function renderSummaryTable(records) {
          * (e.g., test data from 2025 when the browser date is 2026).
          */
         document.getElementById('summaryDate').value = todayISO();
+        document.getElementById('exportMonthPicker').value = currentMonthValue();
 
         populateMonthSelector();
         initTabs();

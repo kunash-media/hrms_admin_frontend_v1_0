@@ -2025,7 +2025,6 @@
         const year = parseInt(document.getElementById('balanceYear').value) || new Date().getFullYear();
 
         if (isOffline) {
-            // Build balance from mock employees
             list = S.employees
                 .filter(e => {
                     if (dept !== 'all' && e.dept !== dept) return false;
@@ -2047,15 +2046,14 @@
             }
         }
 
-        // Populate the "Carry-Forward" column (if you've added it as a
-        // leave type via Manage Types) with the REAL remaining carry-forward
-        // total for each employee — summed across every leave type that has
-        // an active carry-forward bucket. Does NOT touch the original leave
-        // type's own number (e.g. Casual Leave stays exactly at its fresh
-        // allotment) — Carry-Forward gets its own column value instead.
+        // ── Consolidate Carry-Forward into ONE column ──
+        // The backend already returns its own carry-forward leave type
+        // (e.g. "CarryForward Leave"). We drop that key and replace it with a
+        // single aggregated "Carry-Forward" column that sums every active
+        // carry-forward bucket for the employee. This prevents two
+        // carry-forward columns from showing side by side.
         if (!isOffline && list.length) {
-            let anyEmployeeHasCarryForward = list.some(e => !!e.balances['Carry-Forward']);
-
+            // 1. Fetch the aggregate CF total per employee
             const cfTotals = await Promise.all(list.map(async (e) => {
                 const empId = e.empId || e.employeeId;
                 if (!empId) return 0;
@@ -2065,13 +2063,23 @@
                         .filter(cf => cf.status === 'ACTIVE')
                         .reduce((sum, cf) => sum + (cf.remainingCarry || 0), 0);
                 } catch (_) {
-                    return 0; // best-effort — one employee's failure doesn't break the rest
+                    return 0;
                 }
             }));
 
-            if (cfTotals.some(v => v > 0)) anyEmployeeHasCarryForward = true;
+            // 2. Strip any backend carry-forward key from every employee row
+            list.forEach(e => {
+                if (!e.balances) return;
+                Object.keys(e.balances).forEach(k => {
+                    const norm = k.toLowerCase().replace(/[\s_-]/g, '');
+                    if (norm === 'carryforward' || norm === 'carryforwardleave') {
+                        delete e.balances[k];
+                    }
+                });
+            });
 
-            if (anyEmployeeHasCarryForward) {
+            // 3. Inject a single consolidated 'Carry-Forward' column (only if any employee has one)
+            if (cfTotals.some(v => v > 0)) {
                 list.forEach((e, i) => {
                     const total = cfTotals[i] || 0;
                     e.balances['Carry-Forward'] = { allot: total, used: 0, remaining: total };
@@ -2088,7 +2096,15 @@
         }
 
         const firstBalance  = list[0].balances || {};
-        const leaveTypeKeys = Object.keys(firstBalance).length ? Object.keys(firstBalance) : S.leaveTypes;
+        const rawKeys       = Object.keys(firstBalance).length ? Object.keys(firstBalance) : S.leaveTypes;
+
+        // Safety net: even if a backend carry-forward key slipped through,
+        // don't render it twice — we only want the consolidated one.
+        const leaveTypeKeys = rawKeys.filter(k => {
+            const norm = k.toLowerCase().replace(/[\s_-]/g, '');
+            if (norm === 'carryforwardleave') return false;   // drop backend's own CF type
+            return true;
+        });
 
         document.getElementById('balanceThead').innerHTML = `<tr class="border-b" style="border-color:var(--primary-soft);">
             <th>Employee</th><th>Dept</th><th>Type</th>
@@ -2460,12 +2476,12 @@
                 <td><span class="badge-custom">${p.leaveTypeName}</span></td>
                 <td class="text-sm" style="color:var(--text-light);">${p.employeeType}</td>
                 <td class="text-sm" style="color:var(--text-light);">${p.department}</td>
-                <td class="text-sm" style="color:var(--text-light);">${p.carryForwardEnabled ? `✅ ${p.carryForwardPercentOfAnnual}%` : '—'}</td>
+                <td class="text-sm" style="color:var(--text-light);">${p.carryForwardEnabled ? `${p.carryForwardPercentOfAnnual}%` : '—'}</td>
                 <td class="text-sm" style="color:var(--text-light);">${p.carryForwardEnabled ? p.carryForwardMaxDays : '—'}</td>
                 <td class="text-sm" style="color:var(--text-light);">${p.carryForwardEnabled ? p.carryForwardExpiryMonths : '—'}</td>
                 <td class="text-sm" style="color:var(--text-light);">${p.compOffCreditDaysPerOccurrence > 0 ? p.compOffCreditDaysPerOccurrence : '—'}</td>
                 <td class="text-sm" style="color:var(--text-light);">${p.compOffExpiryMonths != null ? p.compOffExpiryMonths : '—'}</td>
-                <td class="text-sm" style="color:var(--text-light);">${p.requiresManagerApprovalBeforeHr ? '✅ Required' : '—'}</td>
+                <td class="text-sm" style="color:var(--text-light);">${p.requiresManagerApprovalBeforeHr ? 'Required' : '—'}</td>
                 <td>
                     <button onclick="openPolicyModal(${p.id})" style="background:none;border:none;cursor:pointer;color:var(--primary);margin-right:8px;"><i class="fas fa-edit"></i></button>
                     <button onclick="deletePolicyConfig(${p.id})" style="background:none;border:none;cursor:pointer;color:#dc3545;"><i class="fas fa-trash"></i></button>
